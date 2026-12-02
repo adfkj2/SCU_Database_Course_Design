@@ -1,0 +1,1431 @@
+openapi: 3.0.3
+info:
+  title: 校园实验室预约与设备管理系统 API
+  version: 1.0.0
+  description: |
+    SPEC-02 的机器可读接口契约。本文件与 `docs/02-设计文档.md` 第 7 章配套，
+    共同构成前后端并行开发的唯一依据。
+
+    通用约定：
+    - 除登录/注册外，所有接口需 `Authorization: Bearer <JWT>`。
+    - 统一响应体 `{ code, message, data, traceId }`，`code=0` 为成功。
+    - 分页参数 `page`（从 1 起）、`size`（默认 10，上限 100）。
+
+    错误码：
+    | code  | HTTP | 含义 |
+    |-------|------|------|
+    | 0     | 200/201 | 成功 |
+    | 40001 | 400 | 参数校验失败 |
+    | 40101 | 401 | 未认证/令牌失效 |
+    | 40301 | 403 | 角色无权访问 |
+    | 40302 | 403 | 数据级越权 |
+    | 40401 | 404 | 资源不存在 |
+    | 40901 | 409 | 预约时段冲突 |
+    | 40902 | 409 | 唯一约束冲突 |
+    | 40903 | 409 | 当前状态不允许该操作 |
+    | 42201 | 422 | 业务规则不满足 |
+    | 50001 | 500 | 服务端异常 |
+  contact:
+    name: 第 22 组
+servers:
+  - url: http://localhost:8080/api
+    description: 本地开发环境
+
+tags:
+  - name: Auth
+    description: 认证与个人资料
+  - name: User
+    description: 用户与角色管理（系统管理员）
+  - name: Lab
+    description: 实验室
+  - name: DeviceCategory
+    description: 设备分类
+  - name: Device
+    description: 设备台账
+  - name: Reservation
+    description: 预约
+  - name: Approval
+    description: 审批
+  - name: Maintenance
+    description: 报修维护
+  - name: Violation
+    description: 违规记录
+  - name: Announcement
+    description: 公告
+  - name: Analytics
+    description: 统计与特色分析
+
+security:
+  - bearerAuth: []
+
+paths:
+  # ============================== Auth ==============================
+  /auth/register:
+    post:
+      tags: [Auth]
+      summary: 注册账号（FR-01）
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterRequest' }
+      responses:
+        '201':
+          description: 注册成功，自动授予 STUDENT 角色
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/UserResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /auth/login:
+    post:
+      tags: [Auth]
+      summary: 登录并签发 JWT（FR-02）
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: { type: string, example: s_lipeng }
+                password: { type: string, format: password, example: 'Lab@123456' }
+      responses:
+        '200':
+          description: 登录成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/LoginResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: 账号已停用
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponse' }
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: 退出登录（FR-03）
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: 当前用户信息与角色
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/UserResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+    put:
+      tags: [Auth]
+      summary: 修改本人资料（FR-04，学号/工号不可改）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                phone: { type: string, example: '13800000007' }
+                email: { type: string, format: email }
+                dept: { type: string }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+
+  # ============================== User ==============================
+  /users:
+    get:
+      tags: [User]
+      summary: 用户列表（仅 SYS_ADMIN）
+      parameters:
+        - { name: page, in: query, schema: { type: integer, default: 1 } }
+        - { name: size, in: query, schema: { type: integer, default: 10, maximum: 100 } }
+        - { name: keyword, in: query, schema: { type: string }, description: 姓名/学号/邮箱模糊匹配 }
+        - { name: roleCode, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/PageOfUser' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+    post:
+      tags: [User]
+      summary: 创建账号并分配角色（仅 SYS_ADMIN）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdminUserCreate' }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /users/roles:
+    get:
+      tags: [User]
+      summary: 角色编码列表（仅 SYS_ADMIN）
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/UserRoleCode' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /users/{id}:
+    put:
+      tags: [User]
+      summary: 更新账号资料或替换角色列表（仅 SYS_ADMIN）
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AdminUserUpdate' }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+
+  /users/{id}/status:
+    put:
+      tags: [User]
+      summary: 启用/停用账号
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { type: integer, enum: [0, 1] }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+
+  /users/{id}/password:
+    put:
+      tags: [User]
+      summary: 重置用户密码（仅 SYS_ADMIN）
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password: { type: string, format: password, minLength: 8 }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+
+  # ============================== Lab ==============================
+  /labs:
+    get:
+      tags: [Lab]
+      summary: 实验室列表（FR-07）
+      parameters:
+        - { name: building, in: query, schema: { type: string } }
+        - { name: labType, in: query, schema: { type: string } }
+        - { name: minCapacity, in: query, schema: { type: integer } }
+        - { name: onlyOpen, in: query, schema: { type: boolean, default: true } }
+        - { name: page, in: query, schema: { type: integer, default: 1 } }
+        - { name: size, in: query, schema: { type: integer, default: 10 } }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/PageOfLab' }
+    post:
+      tags: [Lab]
+      summary: 新增实验室
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LabRequest' }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /labs/{id}:
+    get:
+      tags: [Lab]
+      summary: 实验室详情
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Lab' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Lab]
+      summary: 修改实验室（仅所辖管理员）
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LabRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+    delete:
+      tags: [Lab]
+      summary: 删除实验室（存在关联预约或设备时返回 409，应改为停用）
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /labs/{id}/availability:
+    get:
+      tags: [Lab]
+      summary: 指定日期的时段占用情况（FR-10）
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: date, in: query, required: true, schema: { type: string, format: date } }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/SlotAvailability' }
+
+  # ============================== DeviceCategory ==============================
+  /device-categories:
+    get:
+      tags: [DeviceCategory]
+      summary: 设备分类树（FR-08）
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/DeviceCategory' }
+    post:
+      tags: [DeviceCategory]
+      summary: 新增分类
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DeviceCategoryRequest' }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /device-categories/{id}:
+    put:
+      tags: [DeviceCategory]
+      summary: 修改分类
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DeviceCategoryRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+    delete:
+      tags: [DeviceCategory]
+      summary: 删除分类（分类下有设备时返回 409）
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  # ============================== Device ==============================
+  /devices:
+    get:
+      tags: [Device]
+      summary: 设备列表（FR-09）
+      parameters:
+        - { name: categoryId, in: query, schema: { type: integer } }
+        - { name: labId, in: query, schema: { type: integer } }
+        - { name: status, in: query, schema: { type: string, enum: [NORMAL, MAINTENANCE, SCRAPPED] } }
+        - { name: keyword, in: query, schema: { type: string } }
+        - { name: page, in: query, schema: { type: integer, default: 1 } }
+        - { name: size, in: query, schema: { type: integer, default: 10 } }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/PageOfDevice' }
+    post:
+      tags: [Device]
+      summary: 新增设备
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DeviceRequest' }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /devices/{id}:
+    put:
+      tags: [Device]
+      summary: 修改设备
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DeviceRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+    delete:
+      tags: [Device]
+      summary: 删除设备（存在报修或借用记录时返回 409，应改为报废）
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /devices/{id}/scrap:
+    put:
+      tags: [Device]
+      summary: 报废设备（状态单向，不可逆）
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [remark]
+              properties:
+                remark: { type: string, maxLength: 200 }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+
+  # ============================== Reservation ==============================
+  /reservations:
+    get:
+      tags: [Reservation]
+      summary: 预约列表（学生仅本人，管理员按所辖实验室）
+      parameters:
+        - { name: status, in: query, schema: { type: string } }
+        - { name: labId, in: query, schema: { type: integer } }
+        - { name: startDate, in: query, schema: { type: string, format: date } }
+        - { name: endDate, in: query, schema: { type: string, format: date } }
+        - { name: page, in: query, schema: { type: integer, default: 1 } }
+        - { name: size, in: query, schema: { type: integer, default: 10 } }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/PageOfReservation' }
+    post:
+      tags: [Reservation]
+      summary: 提交预约（FR-11，含设备借用）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReservationRequest' }
+      responses:
+        '201':
+          description: 提交成功，状态 PENDING
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Reservation' }
+        '409':
+          description: 时段冲突（40901）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConflictError' }
+        '422': { $ref: '#/components/responses/Unprocessable' }
+
+  /reservations/{id}:
+    get:
+      tags: [Reservation]
+      summary: 预约详情
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Reservation' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+    put:
+      tags: [Reservation]
+      summary: 修改预约（FR-12，改期后重新置为 PENDING）
+      description: labId 必须与原预约一致。省略 deviceIds 或传 null 时保留设备清单，传空数组时清空清单。
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReservationRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: 冲突或状态不允许（40901/40903）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponse' }
+    delete:
+      tags: [Reservation]
+      summary: 取消预约（FR-12）
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /reservations/{id}/finish:
+    post:
+      tags: [Reservation]
+      summary: 核销预约（FR-17，APPROVED → FINISHED）
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  # ============================== Approval ==============================
+  /approvals/pending:
+    get:
+      tags: [Approval]
+      summary: 待审批队列（FR-15，按提交时间升序）
+      parameters:
+        - { name: labId, in: query, schema: { type: integer } }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/PendingReservation' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /approvals:
+    post:
+      tags: [Approval]
+      summary: 审批（FR-16，通过/驳回）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reservationId, decision]
+              properties:
+                reservationId: { type: integer, format: int64 }
+                decision: { type: string, enum: [APPROVED, REJECTED] }
+                comment: { type: string, maxLength: 200 }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: 该预约已有审批结论（40902）
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponse' }
+
+  # ============================== Maintenance ==============================
+  /maintenances:
+    get:
+      tags: [Maintenance]
+      summary: 报修列表（看板分组）
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [REPORTED, PROCESSING, DONE, CLOSED] } }
+        - { name: deviceId, in: query, schema: { type: integer, format: int64 } }
+        - { name: page, in: query, schema: { type: integer, default: 1 } }
+        - { name: size, in: query, schema: { type: integer, default: 10 } }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          total: { type: integer }
+                          records:
+                            type: array
+                            items: { $ref: '#/components/schemas/Maintenance' }
+    post:
+      tags: [Maintenance]
+      summary: 提交报修（FR-18，设备转 MAINTENANCE）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/MaintenanceRequest' }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        '400':
+          description: 设备已报废等不可报修场景
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ApiResponse' }
+
+  /maintenances/{id}/assign:
+    put:
+      tags: [Maintenance]
+      summary: 派单（FR-19，REPORTED → PROCESSING）
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                handlerId: { type: integer, format: int64, description: 省略或传 0 时由当前管理员处理 }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /maintenances/{id}/finish:
+    put:
+      tags: [Maintenance]
+      summary: 结单（FR-19，PROCESSING → DONE）
+      description: 完成时间由服务器记录。同设备仍有未结单工单时保持维修中。
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                cost: { type: number, format: double, minimum: 0, default: 0 }
+      responses:
+        '200':
+          description: 结单成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/Maintenance' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  # ============================== Violation ==============================
+  /violations:
+    get:
+      tags: [Violation]
+      summary: 违规列表
+      parameters:
+        - { name: userId, in: query, schema: { type: integer, format: int64 } }
+        - { name: type, in: query, schema: { type: string } }
+        - { name: page, in: query, schema: { type: integer, default: 1 } }
+        - { name: size, in: query, schema: { type: integer, default: 10 } }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          total: { type: integer }
+                          records:
+                            type: array
+                            items: { $ref: '#/components/schemas/Violation' }
+    post:
+      tags: [Violation]
+      summary: 记录违规（FR-20，累计 3 分自动停用）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ViolationRequest' }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  # ============================== Announcement ==============================
+  /announcements:
+    get:
+      tags: [Announcement]
+      summary: 公告列表（置顶优先，发布时间倒序）
+      parameters:
+        - { name: category, in: query, schema: { type: string } }
+        - { name: page, in: query, schema: { type: integer, default: 1 } }
+        - { name: size, in: query, schema: { type: integer, default: 10 } }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/PageOfAnnouncement' }
+    post:
+      tags: [Announcement]
+      summary: 发布公告（SYS_ADMIN）
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AnnouncementRequest' }
+      responses:
+        '201': { $ref: '#/components/responses/Created' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /announcements/{id}:
+    put:
+      tags: [Announcement]
+      summary: 修改或下架公告
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer, format: int64 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AnnouncementRequest' }
+      responses:
+        '200': { $ref: '#/components/responses/Ok' }
+
+  # ============================== Analytics ==============================
+  /stats/overview:
+    get:
+      tags: [Analytics]
+      summary: 指标卡 M-1~M-4（FR-22）
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/StatsOverview' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /stats/labs:
+    get:
+      tags: [Analytics]
+      summary: 实验室使用排行（FR-23）
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/LabUsage' }
+
+  /analytics/heatmap:
+    get:
+      tags: [Analytics]
+      summary: 预约热力图 7×6（FR-24）
+      parameters:
+        - { name: labId, in: query, schema: { type: integer } }
+        - { name: startDate, in: query, schema: { type: string, format: date } }
+        - { name: endDate, in: query, schema: { type: string, format: date } }
+      responses:
+        '200':
+          description: 成功；空数据时返回全零矩阵
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data: { $ref: '#/components/schemas/HeatmapData' }
+
+  /analytics/fault-ranking:
+    get:
+      tags: [Analytics]
+      summary: 设备故障排行 TOP10（FR-25）
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, default: 10, maximum: 50 } }
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/FaultRankItem' }
+
+  /analytics/fault-trend:
+    get:
+      tags: [Analytics]
+      summary: 月度故障趋势（FR-25，近 6 个月，缺月补 0）
+      responses:
+        '200':
+          description: 成功
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/ApiResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items: { $ref: '#/components/schemas/FaultTrendItem' }
+
+# ============================== Components ==============================
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  responses:
+    Ok:
+      description: 操作成功
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiResponse' }
+    Created:
+      description: 创建成功
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiResponse' }
+    BadRequest:
+      description: 参数校验失败（40001）
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiResponse' }
+    Unauthorized:
+      description: 未认证或令牌失效（40101）
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiResponse' }
+    Forbidden:
+      description: 角色无权访问或数据级越权（40301/40302）
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiResponse' }
+    NotFound:
+      description: 资源不存在（40401）
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiResponse' }
+    Conflict:
+      description: 唯一约束或状态冲突（40902/40903）
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiResponse' }
+    Unprocessable:
+      description: 业务规则不满足（42201）
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/ApiResponse' }
+
+  schemas:
+    ApiResponse:
+      type: object
+      required: [code, message]
+      properties:
+        code: { type: integer, example: 0 }
+        message: { type: string, example: ok }
+        data: { nullable: true }
+        traceId: { type: string, example: b7f1c2d3e4a5 }
+
+    ConflictError:
+      allOf:
+        - $ref: '#/components/schemas/ApiResponse'
+        - type: object
+          properties:
+            code: { type: integer, example: 40901 }
+            message: { type: string, example: 该时段已被占用，请选择其他时段 }
+            data:
+              type: object
+              properties:
+                conflictSlots:
+                  type: array
+                  items: { type: integer }
+
+    RegisterRequest:
+      type: object
+      required: [username, password, realName, userNo, email]
+      properties:
+        username: { type: string, minLength: 4, maxLength: 32, example: s_test }
+        password:
+          type: string
+          format: password
+          minLength: 8
+          description: 至少 8 位，须含字母与数字
+        realName: { type: string, maxLength: 32 }
+        userNo: { type: string, maxLength: 20, example: '2024141469999' }
+        email: { type: string, format: email }
+        phone: { type: string, minLength: 11, maxLength: 11 }
+        dept: { type: string, maxLength: 64 }
+
+    LoginResponse:
+      type: object
+      properties:
+        token: { type: string }
+        expiresIn: { type: integer, example: 7200 }
+        user: { $ref: '#/components/schemas/UserResponse' }
+
+    UserRoleCode:
+      type: string
+      enum: [STUDENT, TEACHER, LAB_ADMIN, SYS_ADMIN]
+
+    AdminUserCreate:
+      type: object
+      required: [username, password, realName, userNo, email]
+      properties:
+        username: { type: string, minLength: 3, maxLength: 30 }
+        password: { type: string, format: password, minLength: 8, maxLength: 32 }
+        realName: { type: string }
+        userNo: { type: string }
+        email: { type: string, format: email, maxLength: 64 }
+        phone: { type: string, nullable: true }
+        dept: { type: string, nullable: true }
+        roles:
+          type: array
+          description: 省略或传空数组时默认分配 STUDENT
+          items: { $ref: '#/components/schemas/UserRoleCode' }
+        status: { type: integer, enum: [0, 1], default: 1 }
+
+    AdminUserUpdate:
+      type: object
+      required: [email]
+      properties:
+        realName: { type: string, description: 省略时保留现有姓名 }
+        email: { type: string, format: email, maxLength: 64 }
+        phone: { type: string, nullable: true }
+        dept: { type: string, nullable: true }
+        password: { type: string, format: password, minLength: 8 }
+        roles:
+          type: array
+          description: 非空数组替换现有角色，省略或传空数组时保留现有角色
+          items: { $ref: '#/components/schemas/UserRoleCode' }
+
+    UserResponse:
+      type: object
+      properties:
+        userId: { type: integer, format: int64 }
+        username: { type: string }
+        realName: { type: string }
+        userNo: { type: string }
+        email: { type: string }
+        phone: { type: string, nullable: true }
+        dept: { type: string, nullable: true }
+        status: { type: integer, enum: [0, 1] }
+        violationCount: { type: integer }
+        roles:
+          type: array
+          items: { type: string }
+
+    PageOfUser:
+      type: object
+      properties:
+        total: { type: integer }
+        page: { type: integer }
+        size: { type: integer }
+        records:
+          type: array
+          items: { $ref: '#/components/schemas/UserResponse' }
+
+    Lab:
+      type: object
+      properties:
+        labId: { type: integer }
+        labCode: { type: string, example: LAB-A301 }
+        labName: { type: string }
+        building: { type: string }
+        roomNo: { type: string }
+        capacity: { type: integer }
+        labType: { type: string, enum: [TEACHING, RESEARCH, INNOVATION, OPEN] }
+        openStart: { type: string, example: '08:00:00' }
+        openEnd: { type: string, example: '21:00:00' }
+        status: { type: integer, enum: [0, 1] }
+        managerId: { type: integer, format: int64, nullable: true }
+        managerName: { type: string, nullable: true }
+        description: { type: string, nullable: true }
+        todayOccupiedRate: { type: number, description: 当日占用率百分比 }
+
+    LabRequest:
+      type: object
+      required: [labCode, labName, building, roomNo, capacity, labType, openStart, openEnd]
+      properties:
+        labCode: { type: string, maxLength: 20 }
+        labName: { type: string, maxLength: 64 }
+        building: { type: string, maxLength: 32 }
+        roomNo: { type: string, maxLength: 16 }
+        capacity: { type: integer, minimum: 1, maximum: 500 }
+        labType: { type: string, enum: [TEACHING, RESEARCH, INNOVATION, OPEN] }
+        openStart: { type: string }
+        openEnd: { type: string }
+        status: { type: integer, enum: [0, 1], default: 1 }
+        managerId: { type: integer, format: int64 }
+        description: { type: string, maxLength: 500 }
+
+    PageOfLab:
+      type: object
+      properties:
+        total: { type: integer }
+        page: { type: integer }
+        size: { type: integer }
+        records:
+          type: array
+          items: { $ref: '#/components/schemas/Lab' }
+
+    SlotAvailability:
+      type: object
+      properties:
+        slot: { type: integer, minimum: 1, maximum: 6 }
+        label: { type: string, example: 13:00-15:00 }
+        state:
+          type: string
+          enum: [FREE, OCCUPIED, OUT_OF_WINDOW]
+          description: OUT_OF_WINDOW 表示该时段超出实验室开放窗口，不可选
+
+    DeviceCategory:
+      type: object
+      properties:
+        categoryId: { type: integer }
+        categoryName: { type: string }
+        parentId: { type: integer, nullable: true }
+        description: { type: string, nullable: true }
+        children:
+          type: array
+          items: { $ref: '#/components/schemas/DeviceCategory' }
+
+    DeviceCategoryRequest:
+      type: object
+      required: [categoryName]
+      properties:
+        categoryName: { type: string, maxLength: 32 }
+        parentId: { type: integer, nullable: true }
+        description: { type: string, maxLength: 200 }
+
+    Device:
+      type: object
+      properties:
+        deviceId: { type: integer, format: int64 }
+        deviceCode: { type: string, example: DEV-2023-0001 }
+        deviceName: { type: string }
+        categoryId: { type: integer }
+        categoryName: { type: string }
+        labId: { type: integer }
+        labName: { type: string }
+        model: { type: string, nullable: true }
+        vendor: { type: string, nullable: true }
+        purchaseDate: { type: string, format: date, nullable: true }
+        price: { type: number, format: double, nullable: true }
+        status: { type: string, enum: [NORMAL, MAINTENANCE, SCRAPPED] }
+        remark: { type: string, nullable: true }
+
+    DeviceRequest:
+      type: object
+      required: [deviceCode, deviceName, categoryId, labId]
+      properties:
+        deviceCode: { type: string, maxLength: 32 }
+        deviceName: { type: string, maxLength: 64 }
+        categoryId: { type: integer }
+        labId: { type: integer }
+        model: { type: string, maxLength: 64 }
+        vendor: { type: string, maxLength: 64 }
+        purchaseDate: { type: string, format: date }
+        price: { type: number, minimum: 0 }
+        remark: { type: string, maxLength: 200 }
+
+    PageOfDevice:
+      type: object
+      properties:
+        total: { type: integer }
+        page: { type: integer }
+        size: { type: integer }
+        records:
+          type: array
+          items: { $ref: '#/components/schemas/Device' }
+
+    ReservationRequest:
+      type: object
+      required: [labId, reserveDate, startSlot, endSlot, purpose, attendeeCount]
+      properties:
+        labId: { type: integer }
+        reserveDate: { type: string, format: date }
+        startSlot: { type: integer, minimum: 1, maximum: 6 }
+        endSlot:
+          type: integer
+          minimum: 1
+          maximum: 6
+          description: 含首含尾；且 endSlot >= startSlot，长度不超过 2 个时段
+        purpose: { type: string, maxLength: 200 }
+        attendeeCount: { type: integer, minimum: 1 }
+        deviceIds:
+          type: array
+          items: { type: integer, format: int64 }
+
+    Reservation:
+      type: object
+      properties:
+        reservationId: { type: integer, format: int64 }
+        userId: { type: integer, format: int64 }
+        userName: { type: string }
+        labId: { type: integer }
+        labName: { type: string }
+        reserveDate: { type: string, format: date }
+        startSlot: { type: integer }
+        endSlot: { type: integer }
+        timeRange: { type: string, example: 13:00-17:00 }
+        durationHours: { type: integer, example: 4 }
+        purpose: { type: string }
+        attendeeCount: { type: integer }
+        status: { type: string, enum: [PENDING, APPROVED, REJECTED, CANCELLED, FINISHED] }
+        devices:
+          type: array
+          items:
+            type: object
+            properties:
+              deviceId: { type: integer, format: int64 }
+              deviceName: { type: string }
+              quantity: { type: integer }
+        approval:
+          type: object
+          nullable: true
+          properties:
+            decision: { type: string, enum: [APPROVED, REJECTED] }
+            comment: { type: string, nullable: true }
+            approverName: { type: string }
+            approvedAt: { type: string, format: date-time }
+        createdAt: { type: string, format: date-time }
+
+    PageOfReservation:
+      type: object
+      properties:
+        total: { type: integer }
+        page: { type: integer }
+        size: { type: integer }
+        records:
+          type: array
+          items: { $ref: '#/components/schemas/Reservation' }
+
+    PendingReservation:
+      allOf:
+        - $ref: '#/components/schemas/Reservation'
+        - type: object
+          properties:
+            pendingDays: { type: integer, description: 已等待天数，用于优先处理最久未办的 }
+
+    Maintenance:
+      type: object
+      properties:
+        maintenanceId: { type: integer, format: int64 }
+        deviceId: { type: integer, format: int64 }
+        deviceName: { type: string }
+        deviceCode: { type: string }
+        labName: { type: string }
+        reporterId: { type: integer, format: int64 }
+        reporterName: { type: string }
+        faultType: { type: string, enum: [HARDWARE, SOFTWARE, NETWORK, OTHER] }
+        faultDesc: { type: string }
+        reportTime: { type: string, format: date-time }
+        handlerId: { type: integer, format: int64, nullable: true }
+        handlerName: { type: string, nullable: true }
+        status: { type: string, enum: [REPORTED, PROCESSING, DONE, CLOSED] }
+        finishTime: { type: string, format: date-time, nullable: true }
+        cost: { type: number, format: double }
+        fixHours: { type: number, format: double, nullable: true, description: 修复小时数，未结单为 null }
+
+    MaintenanceRequest:
+      type: object
+      required: [deviceId, faultType, faultDesc]
+      properties:
+        deviceId: { type: integer, format: int64 }
+        faultType: { type: string, enum: [HARDWARE, SOFTWARE, NETWORK, OTHER] }
+        faultDesc: { type: string, maxLength: 300 }
+
+    Violation:
+      type: object
+      properties:
+        violationId: { type: integer, format: int64 }
+        userId: { type: integer, format: int64 }
+        userName: { type: string }
+        userNo: { type: string }
+        reservationId: { type: integer, format: int64, nullable: true }
+        type: { type: string, enum: [NO_SHOW, LATE_CANCEL, OVERDUE_RETURN, DAMAGE, OTHER] }
+        description: { type: string, nullable: true }
+        points: { type: integer, minimum: 1 }
+        recordedByName: { type: string }
+        recordedAt: { type: string, format: date-time }
+
+    ViolationRequest:
+      type: object
+      required: [userId, type, points]
+      properties:
+        userId: { type: integer, format: int64 }
+        reservationId: { type: integer, format: int64, nullable: true }
+        type: { type: string, enum: [NO_SHOW, LATE_CANCEL, OVERDUE_RETURN, DAMAGE, OTHER] }
+        description: { type: string, maxLength: 300 }
+        points: { type: integer, minimum: 1, default: 1 }
+
+    Announcement:
+      type: object
+      properties:
+        announcementId: { type: integer, format: int64 }
+        title: { type: string }
+        content: { type: string }
+        publisherId: { type: integer, format: int64 }
+        publisherName: { type: string }
+        category: { type: string, enum: [GENERAL, MAINTENANCE, POLICY] }
+        isTop: { type: integer, enum: [0, 1] }
+        publishTime: { type: string, format: date-time }
+        status: { type: integer, enum: [0, 1] }
+
+    AnnouncementRequest:
+      type: object
+      required: [title, content, category]
+      properties:
+        title: { type: string, maxLength: 100 }
+        content: { type: string }
+        category: { type: string, enum: [GENERAL, MAINTENANCE, POLICY] }
+        isTop: { type: integer, enum: [0, 1], default: 0 }
+        status: { type: integer, enum: [0, 1], default: 1 }
+
+    PageOfAnnouncement:
+      type: object
+      properties:
+        total: { type: integer }
+        page: { type: integer }
+        size: { type: integer }
+        records:
+          type: array
+          items: { $ref: '#/components/schemas/Announcement' }
+
+    StatsOverview:
+      type: object
+      description: 指标卡，口径见 SPEC-01 第 10 章
+      properties:
+        reservationTotal:
+          type: integer
+          description: M-1 预约总次数（排除取消与驳回）
+        totalHours:
+          type: integer
+          description: M-2 累计使用时长（小时）
+        passRate:
+          type: number
+          format: double
+          description: M-3 预约通过率；分母不含 PENDING 与 CANCELLED
+        intactRate:
+          type: number
+          format: double
+          description: M-4 设备完好率；分母剔除 SCRAPPED
+        pendingCount:
+          type: integer
+          description: 待审批数，用于首页提醒
+
+    LabUsage:
+      type: object
+      properties:
+        labId: { type: integer }
+        labCode: { type: string }
+        labName: { type: string }
+        building: { type: string }
+        reservationCount: { type: integer }
+        usedHours: { type: integer }
+        approvedCount: { type: integer }
+        decidedCount: { type: integer }
+        passRate: { type: number, format: double, nullable: true }
+
+    HeatmapData:
+      type: object
+      properties:
+        weekdays:
+          type: array
+          items: { type: string }
+          example: [周一, 周二, 周三, 周四, 周五, 周六, 周日]
+        slots:
+          type: array
+          items: { type: string }
+          example: ['08-10', '10-12', '13-15', '15-17', '17-19', '19-21']
+        matrix:
+          type: array
+          description: 7 行（周一~周日）× 6 列（时段 1~6）
+          items:
+            type: array
+            items: { type: integer }
+        max: { type: integer, description: 矩阵最大值，供 visualMap 使用 }
+        peaks:
+          type: array
+          items:
+            type: object
+            properties:
+              label: { type: string, example: 星期四 第3时段 }
+              count: { type: integer }
+              share: { type: number, format: double }
+
+    FaultRankItem:
+      type: object
+      properties:
+        deviceId: { type: integer, format: int64 }
+        deviceCode: { type: string }
+        deviceName: { type: string }
+        categoryName: { type: string }
+        labName: { type: string }
+        faultCount: { type: integer }
+        totalCost: { type: number, format: double }
+        avgFixHours: { type: number, format: double, nullable: true }
+
+    FaultTrendItem:
+      type: object
+      properties:
+        month: { type: string, example: '2026-11' }
+        faultCount: { type: integer }
+        totalCost: { type: number, format: double }
+        avgFixHours: { type: number, format: double, nullable: true }
